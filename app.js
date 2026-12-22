@@ -1,56 +1,142 @@
-// Bookmarks: decrypts bookmarks.enc.json with the password (see tools/lock.py) and shows the
-// links by category, with search. Nothing is sent anywhere; icons come inside the encrypted file.
+// Bookmarks: decrypts bookmarks.enc.json with the password (see tools/lock.py) and lists the
+// links by category, one line each, with search and coloured labels.
+// "Arrange" lets you reorder, move, rename and remove links. Those changes are kept in this
+// browser and can be exported as a file; tools/apply.py writes them into the list for good.
 {
 const $ = s => document.querySelector(s);
+const $$ = s => [...document.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const web = u => /^https?:\/\//i.test(u || '') ? u : '#';
 const fold = s => String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/g, 'd');
-const hash = s => { let h = 7; for (const c of String(s)) h = (h * 31 + c.charCodeAt(0)) >>> 0; return h; };
-const COLORS = ['#2433d6','#d93a22','#0f6e8c','#6b3fa0','#c2410c','#0f766e','#7a1f2b','#4d5bd6','#a16207','#be185d'];
-const PREVIEW = 12;   // links shown per category on the overview
+const PREVIEW = 10;            // links per category on the overview (Docentura shows all)
+const FULL_GROUPS = ['Docentura'];
 
-let cats = [], links = [], icons = {}, byCat = {}, q = '';
+// ---- labels: a coloured dot for the kind of site ----
+const PAPER = /(^|\.)(arxiv\.org|eartharxiv\.org|essoar\.org|essopenarchive\.org|doi\.org|sciencedirect\.com|wiley\.com|springer\.com|aps\.org|oup\.com|ieee\.org|researchgate\.net|zenodo\.org|jstor\.org|nature\.com|science\.org|acs\.org|ncbi\.nlm\.nih\.gov|archives-ouvertes\.fr|geoscienceworld\.org|acm\.org|jmlr\.org|figshare\.com|theses\.fr|core\.ac\.uk|confex\.com|copernicus\.org|elsevier\.com|worldscientific\.com)$/;
+const NEWS = /(^|\.)(jutarnji\.hr|journal\.hr|tportal\.hr|buro247\.hr|vecernji\.hr|index\.hr|n1info\.com|nytimes\.com|theguardian\.com|calvertjournal\.com|nacional\.hr|telegram\.hr|novilist\.hr|ziher\.hr|ravnododna\.com|muzika\.hr|kulturpunkt\.hr|vizkultura\.hr|mvinfo\.hr|grazia\.hr|6yka\.com|ipress\.hr|slobodnaevropa\.org|sound-report\.com|zenskirecenziraj\.com|dblog\.hr|bug\.hr|seattletimes\.com|forbes\.com|scientificamerican\.com|eos\.org|7dnevno\.hr|culture\.pl|mixmag\.net|thevinylfactory\.com|sib\.net\.hr|nsk\.hr)$/;
+const LABELS = [
+  { key: 'yt', name: 'YouTube', test: h => /(^|\.)(youtube\.com|youtu\.be)$/.test(h) },
+  { key: 'wiki', name: 'Wikipedia', test: h => /wikipedia\.org$/.test(h) },
+  { key: 'paper', name: 'Paper', test: (h, u) => PAPER.test(h) || /\.pdf($|[?#])/i.test(u) },
+  { key: 'code', name: 'Code', test: h => /(^|\.)github\.com$|gitlab|^git\.|readthedocs|pypi\.org$/.test(h) },
+  { key: 'qa', name: 'Q&A', test: h => /stackoverflow\.com$|stackexchange\.com$|^discuss\.|^forum\./.test(h) },
+  { key: 'docs', name: 'Files', test: h => /^(drive|docs|keep)\.google\.com$|dropbox\.com$|sharepoint\.com$|onedrive|overleaf\.com$|colab\.research|seafile|filesender/.test(h) },
+  { key: 'music', name: 'Music', test: h => /bandcamp\.com$|last\.fm$|mixcloud\.com$|soundcloud\.com$|discogs\.com$|deezer\.com$|spotify\.com$|rateyourmusic\.com$|musescore\.com$/.test(h) },
+  { key: 'news', name: 'Article', test: h => NEWS.test(h) },
+  { key: 'social', name: 'Social', test: h => /(^|\.)(facebook\.com|instagram\.com|twitter\.com|x\.com|tumblr\.com|pinterest\.com|reddit\.com|linktr\.ee|linkedin\.com|substack\.com|flickr\.com|letterboxd\.com|goodreads\.com)$/.test(h) },
+  { key: 'shop', name: 'Shop', test: (h, u, e) => /(^|\.)(amazon\.[a-z.]+|etsy\.com|zalando\.[a-z]+|reserved\.com|decathlon\.[a-z]+)$|^shop\./.test(h) || e.category === 'Shopping' },
+];
+const labelOf = e => (LABELS.find(l => l.test(e.host, e.url, e)) || {}).key || '';
 
-const host = u => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch { return ''; } };
-// A title that is only an address gets a readable one: site + last part of the path.
-function niceTitle(e) {
-  const t = (e.title || '').trim();
+// ---- data ----
+let base = [], baseBy = {}, baseCats = [];   // as published
+let cats = [], links = [], byCat = {};        // with this browser's changes
+let q = '', onlyLabel = '', arranging = false;
+
+// ---- changes kept in this browser ----
+const CHANGES = 'bookmarks.changes';
+const empty = () => ({ moves: {}, order: {}, removed: [], newCategories: [], renamed: {} });
+const load = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
+const store = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} };
+let ch = { ...empty(), ...load(CHANGES, {}) };
+let undo = [];
+const nChanges = () => Object.keys(ch.moves).length + Object.keys(ch.order).length + ch.removed.length + ch.newCategories.length + Object.keys(ch.renamed).length;
+const host = u => { try { return new URL(u).hostname.replace(/^www\./, '').toLowerCase(); } catch { return ''; } };
+
+function niceTitle(t, url) {
+  t = (t || '').trim();
   if (t && !/^https?:\/\//i.test(t)) return t;
   try {
-    const u = new URL(e.url), last = decodeURIComponent(u.pathname.split('/').filter(Boolean).pop() || '');
+    const u = new URL(url), last = decodeURIComponent(u.pathname.split('/').filter(Boolean).pop() || '');
     return (last ? last.replace(/\.(pdf|html?)$/i, '').replace(/[-_+]+/g, ' ') + ' — ' : '') + u.hostname.replace(/^www\./, '');
-  } catch { return t || e.url; }
+  } catch { return t || url; }
 }
 
-function icon(e, big) {
-  const h = (new URL(e.url).hostname || '').toLowerCase();
-  const src = icons[h];
-  if (src) return `<span class="ic img"><img src="${esc(src)}" alt="" loading="lazy" decoding="async" onerror="this.parentNode.classList.remove('img');this.parentNode.style.setProperty('--c','${COLORS[hash(e.host) % COLORS.length]}');this.parentNode.textContent='${esc((e.host[0] || '?').toUpperCase())}'"></span>`;
-  return `<span class="ic" style="--c:${COLORS[hash(e.host) % COLORS.length]}">${esc((e.host.replace(/^(m|en|hr|fr)\./, '')[0] || '?').toUpperCase())}</span>`;
+// Build the lists shown: published data + changes. withOrder=false leaves out ch.order.
+function compute(withOrder = true) {
+  const gone = new Set(ch.removed);
+  const cs = [...baseCats];
+  for (const c of ch.newCategories) if (!cs.some(x => x.name === c.name)) cs.push(c);
+  const ls = base.filter(e => !gone.has(e.url)).map(e => {
+    const category = ch.moves[e.url] || e.category;
+    const title = ch.renamed[e.url] || e.title;
+    return { ...e, category, title, find: fold([title, e.host, category, e.folder, e.note, LABELS.find(l => l.key === e.label)?.name].join(' ')) };
+  });
+  const by = {};
+  for (const e of ls) (by[e.category] ||= []).push(e);
+  for (const name of Object.keys(by)) if (!cs.some(c => c.name === name)) cs.push({ name, group: 'Life' });
+  if (withOrder) for (const [cat, urls] of Object.entries(ch.order)) {
+    if (!by[cat]) continue;
+    const rank = new Map(urls.map((u, i) => [u, i]));
+    by[cat] = [...by[cat]].sort((a, b) => (rank.get(a.url) ?? 1e9) - (rank.get(b.url) ?? 1e9));
+  }
+  return { cs, ls, by };
 }
 
-function mark(text, words) {
-  let s = esc(text);
-  if (!words.length) return s;
-  const f = fold(text);
-  // mark matches using positions in the folded text (same length as the original for these scripts)
-  if (f.length !== text.length) return s;
-  const hits = [];
-  for (const w of words) { let i = f.indexOf(w); while (i >= 0) { hits.push([i, i + w.length]); i = f.indexOf(w, i + w.length); } }
-  if (!hits.length) return s;
-  hits.sort((a, b) => a[0] - b[0]);
-  let out = '', at = 0;
-  for (const [a, b] of hits) { if (a < at) continue; out += esc(text.slice(at, a)) + '<mark>' + esc(text.slice(a, b)) + '</mark>'; at = b; }
-  return out + esc(text.slice(at));
+// Forget changes the published list already contains (after tools/apply.py + publish).
+function prune() {
+  for (const [u, c] of Object.entries(ch.moves)) if (!baseBy[u] || baseBy[u].category === c) delete ch.moves[u];
+  for (const [u, t] of Object.entries(ch.renamed)) if (!baseBy[u] || baseBy[u].title === t) delete ch.renamed[u];
+  ch.removed = ch.removed.filter(u => baseBy[u]);
+  ch.newCategories = ch.newCategories.filter(c => !baseCats.some(b => b.name === c.name));
+  const plain = compute(false).by;
+  for (const [cat, urls] of Object.entries(ch.order)) {
+    const now = plain[cat] || [];
+    const rank = new Map(urls.map((u, i) => [u, i]));
+    const sorted = [...now].sort((a, b) => (rank.get(a.url) ?? 1e9) - (rank.get(b.url) ?? 1e9));
+    if (sorted.every((e, i) => e === now[i])) delete ch.order[cat];
+    else ch.order[cat] = urls.filter(u => now.some(e => e.url === u));
+  }
 }
 
-const card = (e, words = []) =>
-  `<a class="card" href="${esc(web(e.url))}" target="_blank" rel="noopener noreferrer" title="${esc(e.title + (e.folder ? '\nSaved in: ' + e.folder : ''))}">${icon(e)}<span class="t">${mark(e.title, words)}</span><span class="d">${esc(e.host)}${words.length ? ` <i>· ${esc(e.category)}</i>` : ''}</span></a>`;
+function refresh() {
+  prune(); store(CHANGES, ch);
+  const r = compute(); cats = r.cs; links = r.ls; byCat = r.by;
+  render();
+}
+function change(fn) { undo.push(JSON.stringify(ch)); if (undo.length > 100) undo.shift(); fn(); refresh(); }
 
-const tile = e =>
-  `<a class="tile" href="${esc(web(e.url))}" target="_blank" rel="noopener noreferrer" title="${esc(e.title)}">${icon(e)}<span>${esc(e.short)}</span></a>`;
+// ---- the changes you can make ----
+function moveTo(url, cat, target = null, after = false) {
+  change(() => {
+    const was = baseBy[url].category;
+    if (cat === was) delete ch.moves[url]; else ch.moves[url] = cat;
+    const list = (byCat[cat] || []).map(e => e.url).filter(u => u !== url);
+    if (target) list.splice(list.indexOf(target) + (after ? 1 : 0), 0, url);
+    else list.push(url);
+    ch.order[cat] = list;
+  });
+}
+function newCategory(url) {
+  const name = (prompt('Name of the new category:') || '').trim();
+  if (!name) { render(); return; }
+  if (!cats.some(c => c.name === name)) {
+    const from = links.find(e => e.url === url)?.category;
+    const group = cats.find(c => c.name === from)?.group;
+    ch.newCategories.push({ name, group: group && group !== 'Start' ? group : 'Life' });
+  }
+  moveTo(url, name);
+}
+function rename(url) {
+  const e = links.find(x => x.url === url);
+  const t = prompt('Title:', e.title);
+  if (t == null || !t.trim() || t.trim() === e.title) return;
+  change(() => { if (t.trim() === baseBy[url].title) delete ch.renamed[url]; else ch.renamed[url] = t.trim(); });
+}
+function remove(url) { change(() => { ch.removed.push(url); }); }
 
-// ---- page state lives in the address (#Music), so back/forward and saved links work ----
+function exportChanges() {
+  const out = { type: 'bookmarks-changes', exported: new Date().toISOString(), ...ch };
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([JSON.stringify(out, null, 1)], { type: 'application/json' }));
+  a.download = `bookmarks-changes-${new Date().toISOString().slice(0, 10)}.json`;
+  document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  $('#exportBtn').textContent = 'Exported ✓';
+  setTimeout(() => { $('#exportBtn').textContent = 'Export changes'; }, 3000);
+}
+
+// ---- drawing ----
 const current = () => decodeURIComponent(location.hash.slice(1)) || 'All';
 function go(cat) {
   const h = cat === 'All' ? '' : '#' + encodeURIComponent(cat);
@@ -58,95 +144,202 @@ function go(cat) {
   q = ''; $('#q').value = '';
   render(); window.scrollTo({ top: 0 });
 }
-addEventListener('popstate', render);
+addEventListener('popstate', () => render());
+
+function mark(text, words) {
+  const f = fold(text);
+  if (!words.length || f.length !== text.length) return esc(text);
+  const hits = [];
+  for (const w of words) { let i = f.indexOf(w); while (i >= 0) { hits.push([i, i + w.length]); i = f.indexOf(w, i + w.length); } }
+  hits.sort((a, b) => a[0] - b[0]);
+  let out = '', at = 0;
+  for (const [a, b] of hits) { if (a < at) continue; out += esc(text.slice(at, a)) + '<mark>' + esc(text.slice(a, b)) + '</mark>'; at = b; }
+  return out + esc(text.slice(at));
+}
+
+let moveOptions = '';
+function buildMoveOptions() {
+  let out = '<option value="">Move to…</option>', g = '';
+  for (const c of cats) {
+    if (c.group !== g) { if (g) out += '</optgroup>'; g = c.group; out += `<optgroup label="${esc(g)}">`; }
+    out += `<option>${esc(c.name)}</option>`;
+  }
+  moveOptions = out + '</optgroup><option value="+">New category…</option>';
+}
+
+const dot = e => `<i class="dot${e.label ? ' l-' + e.label : ''}" aria-hidden="true"></i>`;
+function row(e, words = [], showCat = false) {
+  const tools = arranging ? `<span class="tools"><button type="button" class="ren" title="Rename" aria-label="Rename">✎</button><select class="mv" aria-label="Move to category">${moveOptions}</select><button type="button" class="rm" title="Remove" aria-label="Remove">✕</button></span>` : '';
+  return `<div class="item" data-url="${esc(e.url)}"${arranging ? ' draggable="true"' : ''}><a href="${esc(web(e.url))}" target="_blank" rel="noopener noreferrer" draggable="false" title="${esc(e.title + '\n' + e.url + (e.folder ? '\nSaved in: ' + e.folder : ''))}">${dot(e)}<span class="t">${mark(e.title, words)}</span><span class="d">${showCat ? esc(e.category) : esc(e.host)}</span></a>${tools}</div>`;
+}
+const chip = e => `<div class="item pill" data-url="${esc(e.url)}"${arranging ? ' draggable="true"' : ''}><a href="${esc(web(e.url))}" target="_blank" rel="noopener noreferrer" draggable="false" title="${esc(e.title)}">${dot(e)}<span>${esc(e.name || e.short)}</span></a>${arranging ? '<button type="button" class="rm" title="Remove" aria-label="Remove">✕</button>' : ''}</div>`;
 
 function side(active) {
-  const btn = (name, n) => `<button class="cat" type="button" data-cat="${esc(name)}" aria-current="${name === active}">${esc(name)}<b>${n}</b></button>`;
-  let out = btn('All', links.length);
-  let group = '';
+  const btn = (name, n) => `<button class="cat" type="button" data-cat="${esc(name)}"${name === 'All' ? '' : ` data-drop="${esc(name)}"`} aria-current="${name === active}">${esc(name)}<b>${n}</b></button>`;
+  let out = btn('All', links.length), group = '';
   for (const c of cats) {
     const n = (byCat[c.name] || []).length;
-    if (!n) continue;
+    if (!n && !ch.newCategories.some(x => x.name === c.name)) continue;
     if (c.group !== group) { group = c.group; out += `<h3>${esc(group)}</h3>`; }
     out += btn(c.name, n);
   }
   $('#side').innerHTML = out;
-  // on phones the categories are a sideways strip: keep the chosen one in view
   const on = $('#side [aria-current=true]');
   if (on && getComputedStyle($('#side')).display === 'flex') $('#side').scrollLeft = on.offsetLeft - 16;
 }
 
-function section(name, list, limit) {
+function section(c, list, limit) {
   const more = limit && list.length > limit;
-  return `<section><div class="sh"><h2>${esc(name)}<small>${list.length}</small></h2>${more ? `<button class="more" type="button" data-cat="${esc(name)}">Show all ${list.length} →</button>` : ''}</div>
-    <div class="grid">${(more ? list.slice(0, limit) : list).map(e => card(e)).join('')}</div></section>`;
+  return `<section><div class="sh" data-drop="${esc(c.name)}"><h2><a href="#${esc(encodeURIComponent(c.name))}" data-cat="${esc(c.name)}">${esc(c.name)}</a><small>${list.length}</small></h2>${more ? `<button class="more" type="button" data-cat="${esc(c.name)}">Show all ${list.length} →</button>` : ''}</div>
+    <div class="rows">${(more ? list.slice(0, limit) : list).map(e => row(e)).join('') || '<p class="muted">Empty. Drop links here.</p>'}</div></section>`;
+}
+
+function toolbar() {
+  const counts = {};
+  for (const e of links) counts[e.label] = (counts[e.label] || 0) + 1;
+  $('#legend').innerHTML = LABELS.filter(l => counts[l.key]).map(l =>
+    `<button type="button" class="lab" data-label="${l.key}" aria-pressed="${onlyLabel === l.key}"><i class="dot l-${l.key}"></i>${esc(l.name)} <b>${counts[l.key]}</b></button>`).join('');
+  $('#arrange').setAttribute('aria-pressed', arranging);
+  $('#arrange').textContent = arranging ? 'Done arranging' : 'Arrange';
+  const n = nChanges();
+  $('#changes').hidden = !n && !arranging;
+  $('#changesText').innerHTML = n
+    ? `<b>${n} change${n > 1 ? 's' : ''}</b> saved in this browser only. Export them and send me the file to keep them for good.`
+    : 'Drag a line to reorder it, or drop it on a category to move it. ✎ renames, ✕ removes.';
+  $('#exportBtn').hidden = !n; $('#discardBtn').hidden = !n; $('#undoBtn').hidden = !undo.length;
 }
 
 function render() {
+  document.body.classList.toggle('arranging', arranging);
+  buildMoveOptions();
   const active = current();
-  side(q ? '' : active);
   const words = fold(q).split(/\s+/).filter(Boolean);
+  const filtering = words.length || onlyLabel;
+  side(filtering ? '' : active);
+  toolbar();
   let html = '';
-  if (words.length) {
-    const hits = links.filter(e => words.every(w => e.find.includes(w)));
-    $('#tip').innerHTML = hits.length ? `${hits.length} found. <b>Enter</b> opens the first, <b>Esc</b> clears.` : 'Nothing found. <b>Esc</b> clears.';
+  if (filtering) {
+    const hits = links.filter(e => (!onlyLabel || e.label === onlyLabel) && words.every(w => e.find.includes(w)));
+    $('#tip').innerHTML = words.length ? (hits.length ? `${hits.length} found. <b>Enter</b> opens the first, <b>Esc</b> clears.` : 'Nothing found. <b>Esc</b> clears.') : 'Press <b>/</b> to search, <b>Enter</b> to open the first result.';
+    const what = [words.length ? `“${esc(q)}”` : '', onlyLabel ? esc(LABELS.find(l => l.key === onlyLabel).name) : ''].filter(Boolean).join(' · ');
     html = hits.length
-      ? `<section><div class="sh"><h2>Results<small>${hits.length}</small></h2></div><div class="grid">${hits.slice(0, 300).map(e => card(e, words)).join('')}</div></section>`
-      : `<div class="none"><b>No bookmark matches “${esc(q)}”.</b><br>Search looks in titles, website names, categories and the folders they were saved in.</div>`;
+      ? `<section><div class="sh"><h2>${what}<small>${hits.length}</small></h2></div><div class="rows">${hits.slice(0, 500).map(e => row(e, words, true)).join('')}</div></section>`
+      : `<div class="none"><b>Nothing matches ${what}.</b><br>Search looks in titles, website names, categories and the folders they were saved in.</div>`;
   } else {
     $('#tip').innerHTML = 'Press <b>/</b> to search, <b>Enter</b> to open the first result.';
     if (active === 'All') {
-      for (const c of cats) if (c.group === 'Start' && (byCat[c.name] || []).length)
-        html += `<h2 class="sl">${esc(c.name)}</h2><div class="start">${byCat[c.name].map(tile).join('')}</div>`;
-      for (const c of cats) if (c.group !== 'Start' && (byCat[c.name] || []).length) html += section(c.name, byCat[c.name], PREVIEW);
-    } else if (byCat[active]) {
-      html = section(active, byCat[active], 0);
+      for (const c of cats.filter(c => c.group === 'Start')) if ((byCat[c.name] || []).length)
+        html += `<h2 class="sl" data-drop="${esc(c.name)}">${esc(c.name)}</h2><div class="pills">${byCat[c.name].map(chip).join('')}</div>`;
+      let group = '';
+      for (const c of cats) {
+        if (c.group === 'Start' || !(byCat[c.name] || []).length) continue;
+        if (c.group !== group) { group = c.group; html += `<h2 class="gh">${esc(group)}</h2>`; }
+        html += section(c, byCat[c.name], FULL_GROUPS.includes(c.group) ? 0 : PREVIEW);
+      }
     } else {
-      html = `<div class="none"><b>There is no category called “${esc(active)}”.</b></div>`;
+      const c = cats.find(x => x.name === active);
+      html = c ? section(c, byCat[active] || [], 0) : `<div class="none"><b>There is no category called “${esc(active)}”.</b></div>`;
     }
   }
   $('#main').innerHTML = html;
 }
 
+// ---- clicks and keys ----
 document.addEventListener('click', e => {
-  const b = e.target.closest('[data-cat]');
-  if (b) go(b.dataset.cat);
+  const t = e.target;
+  if (t.closest('.rm')) return remove(t.closest('.item').dataset.url);
+  if (t.closest('.ren')) return rename(t.closest('.item').dataset.url);
+  if (arranging && t.closest('.item a')) { e.preventDefault(); return; }
+  const lab = t.closest('[data-label]');
+  if (lab) { onlyLabel = onlyLabel === lab.dataset.label ? '' : lab.dataset.label; render(); return; }
+  const b = t.closest('[data-cat]');
+  if (b) { e.preventDefault(); onlyLabel = ''; go(b.dataset.cat); }
+});
+document.addEventListener('change', e => {
+  if (!e.target.matches('.mv')) return;
+  const url = e.target.closest('.item').dataset.url, v = e.target.value;
+  if (v === '+') newCategory(url); else if (v) moveTo(url, v);
+});
+$('#arrange').addEventListener('click', () => { arranging = !arranging; render(); });
+$('#exportBtn').addEventListener('click', exportChanges);
+const undoOnce = () => { if (undo.length) { ch = JSON.parse(undo.pop()); refresh(); } };
+$('#undoBtn').addEventListener('click', undoOnce);
+$('#discardBtn').addEventListener('click', () => {
+  if (confirm('Throw away all changes made in this browser? Export them first if you want to keep them.')) change(() => { ch = empty(); });
 });
 $('#q').addEventListener('input', () => { q = $('#q').value; render(); });
 $('#q').addEventListener('keydown', e => {
-  if (e.key === 'Enter') { const a = $('#main .card'); if (a && q.trim()) window.open(a.href, '_blank', 'noopener'); }
-  if (e.key === 'Escape') { q = ''; $('#q').value = ''; render(); }
+  if (e.key === 'Enter') { const a = $('#main .item a'); if (a && q.trim()) window.open(a.href, '_blank', 'noopener'); }
+  if (e.key === 'Escape') { q = ''; $('#q').value = ''; onlyLabel = ''; render(); }
 });
 document.addEventListener('keydown', e => {
-  if (e.key === '/' && !/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName) && !document.body.classList.contains('locked')) { e.preventDefault(); $('#q').focus(); }
+  const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName);
+  if (e.key === '/' && !typing && !document.body.classList.contains('locked')) { e.preventDefault(); $('#q').focus(); }
+  if ((e.metaKey || e.ctrlKey) && e.key === 'z' && !typing && undo.length) { e.preventDefault(); undoOnce(); }
+});
+
+// ---- drag and drop (in Arrange mode) ----
+let dragUrl = null;
+const clearMarks = () => $$('.drop-before,.drop-after,.drop-into').forEach(x => x.classList.remove('drop-before', 'drop-after', 'drop-into'));
+document.addEventListener('dragstart', e => {
+  const it = e.target.closest?.('.item[draggable=true]');
+  if (!it) return;
+  dragUrl = it.dataset.url;
+  e.dataTransfer.effectAllowed = 'move';
+  e.dataTransfer.setData('text/plain', dragUrl);
+  requestAnimationFrame(() => it.classList.add('dragging'));
+});
+document.addEventListener('dragend', () => { dragUrl = null; clearMarks(); $$('.dragging').forEach(x => x.classList.remove('dragging')); });
+function dropSpot(e) {
+  const it = e.target.closest?.('.item');
+  if (it) {
+    if (it.dataset.url === dragUrl) return null;
+    const r = it.getBoundingClientRect();
+    return { el: it, after: it.classList.contains('pill') ? e.clientX > r.left + r.width / 2 : e.clientY > r.top + r.height / 2 };
+  }
+  const d = e.target.closest?.('[data-drop]');
+  return d ? { el: d, into: true } : null;
+}
+document.addEventListener('dragover', e => {
+  if (!dragUrl) return;
+  const s = dropSpot(e);
+  clearMarks();
+  if (!s) return;
+  e.preventDefault(); e.dataTransfer.dropEffect = 'move';
+  s.el.classList.add(s.into ? 'drop-into' : s.after ? 'drop-after' : 'drop-before');
+});
+document.addEventListener('drop', e => {
+  if (!dragUrl) return;
+  const s = dropSpot(e), url = dragUrl;
+  clearMarks();
+  if (!s) return;
+  e.preventDefault();
+  if (s.into) moveTo(url, s.el.dataset.drop);
+  else {
+    const target = links.find(x => x.url === s.el.dataset.url);
+    if (target) moveTo(url, target.category, target.url, s.after);
+  }
 });
 
 function start(data) {
-  cats = data.categories || [];
-  icons = data.icons || {};
-  links = (data.links || []).filter(e => e && e.url).map(e => {
-    const h = host(e.url), title = niceTitle(e);
-    return { ...e, title, host: h, category: e.category || 'Unsorted',
-      short: e.name || title.split(/\s[-–|:•]\s|\s\(|:\s/)[0].slice(0, 40),
-      find: fold([title, h, e.category, e.folder, e.note].join(' ')) };
+  baseCats = data.categories || [];
+  base = (data.links || []).filter(e => e && e.url).map(e => {
+    const h = host(e.url), title = niceTitle(e.title, e.url);
+    const x = { ...e, title, host: h, category: e.category || 'Unsorted', short: title.split(/\s[-–|:•]\s|\s\(|:\s/)[0].slice(0, 36) };
+    x.label = labelOf(x);
+    return x;
   });
-  byCat = {};
-  for (const e of links) (byCat[e.category] ||= []).push(e);
-  for (const name of Object.keys(byCat)) if (!cats.some(c => c.name === name)) cats.push({ name, group: 'Life' });
-  const n = cats.filter(c => (byCat[c.name] || []).length).length;
-  $('#count').textContent = `${links.length.toLocaleString('en')} links in ${n} categories.`;
-  $('#foot').textContent = 'Private list: stored encrypted, opened only with the password.';
+  baseBy = Object.fromEntries(base.map(e => [e.url, e]));
   document.body.classList.remove('locked'); $('#lock').hidden = true;
-  // ?q=words opens with a search already typed (handy as a browser search shortcut)
   const pre = new URLSearchParams(location.search).get('q');
   if (pre) { q = pre; $('#q').value = pre; }
-  render();
+  refresh();
+  const n = cats.filter(c => (byCat[c.name] || []).length).length;
+  $('#count').textContent = `${links.length.toLocaleString('en')} links in ${n} categories.`;
 }
 
 // ---- private list: bookmarks.enc.json is decrypted here with the password ----
 const KEYSTORE = 'bookmarks.key';
-const load = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
-const store = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} };
 const unb64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
 const tob64 = b => { let s = ''; for (let i = 0; i < b.length; i += 0x8000) s += String.fromCharCode(...b.subarray(i, i + 0x8000)); return btoa(s); };
 async function deriveBits(pw, enc) {

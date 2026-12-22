@@ -38,13 +38,27 @@
 <div class="band body" id="app">
   <div class="wrap layout">
     <nav id="side" aria-label="Categories"></nav>
-    <main id="main" aria-live="polite"></main>
+    <div class="col">
+      <div class="toolbar">
+        <div id="legend" role="group" aria-label="Show only one kind of link"></div>
+        <button class="btn ghost" id="arrange" type="button" aria-pressed="false">Arrange</button>
+      </div>
+      <div id="changes" hidden>
+        <p id="changesText"></p>
+        <div class="acts">
+          <button class="btn ghost" id="undoBtn" type="button" hidden>Undo</button>
+          <button class="btn ghost" id="discardBtn" type="button" hidden>Discard all</button>
+          <button class="btn" id="exportBtn" type="button" hidden>Export changes</button>
+        </div>
+      </div>
+      <main id="main" aria-live="polite"></main>
+    </div>
   </div>
 </div>
 
 <footer class="band">
   <div class="wrap foot">
-    <p class="muted" id="foot"></p>
+    <p class="muted" id="foot">Private list: stored encrypted, opened only with the password.</p>
     <button class="btn ghost" id="lockBtn" type="button" hidden>Lock</button>
   </div>
 </footer>

@@ -1,4 +1,4 @@
-# The readable list, its icons, the sorting rules and the browser export stay on this computer;
+# The readable list, the category list, the sorting rules and the browser export stay on this computer;
 # only bookmarks.enc.json goes to GitHub.
 bookmarks.json
 icons.json
@@ -7,3 +7,5 @@ export/
 *.zip
 .DS_Store
 __pycache__/
+categories.json
+removed.json

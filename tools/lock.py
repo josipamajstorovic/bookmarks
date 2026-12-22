@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Encrypt bookmarks.json (with icons.json and the category list) into bookmarks.enc.json.
+"""Encrypt bookmarks.json (with the category list, categories.json) into bookmarks.enc.json.
 
 The password is read from the macOS Keychain: service "bookmarks" if you set one, otherwise the
 book gallery's ("book-gallery"), so one password opens both sites. To give this site its own:
@@ -12,14 +12,12 @@ The website (app.js) reverses this with the browser's Web Crypto API.
 Only the Python standard library and the openssl command are used.
 """
 import base64, hashlib, hmac, json, os, subprocess, sys
-from urllib.parse import urlparse
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PLAIN = os.path.join(ROOT, 'bookmarks.json')
-ICONS = os.path.join(ROOT, 'icons.json')
+CATS = os.path.join(ROOT, 'categories.json')
 ENC = os.path.join(ROOT, 'bookmarks.enc.json')
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from sort import CATEGORIES
+
 ITER = 600_000
 b64 = lambda b: base64.b64encode(b).decode()
 
@@ -43,10 +41,7 @@ def derive(pw, salt):
 def main():
     pw = password()
     links = json.load(open(PLAIN, encoding='utf-8'))  # check it parses before encrypting
-    icons = json.load(open(ICONS)) if os.path.exists(ICONS) else {}
-    hosts = {(urlparse(e['url']).hostname or '').lower() for e in links}
-    data = {'categories': [{'name': c, 'group': g} for c, g in CATEGORIES.items()],
-            'links': links, 'icons': {h: v for h, v in icons.items() if v and h in hosts}}
+    data = {'categories': json.load(open(CATS, encoding='utf-8')), 'links': links}
     plain = json.dumps(data, ensure_ascii=False, separators=(',', ':')).encode()
 
     # Keep the old salt while the password is unchanged, so devices that remember it stay unlocked.

@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Bookmarks</title>
+<meta name="robots" content="noindex">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Noto+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body class="locked">
+<header class="band">
+  <div class="wrap top">
+    <div>
+      <h1>Bookmarks</h1>
+      <p id="count">Everything I've saved, sorted.</p>
+    </div>
+    <div class="find">
+      <input id="q" type="search" placeholder="Search all bookmarks" aria-label="Search bookmarks" autocomplete="off" spellcheck="false">
+      <kbd aria-hidden="true">/</kbd>
+      <p class="tip" id="tip">Press <b>/</b> to search, <b>Enter</b> to open the first result.</p>
+    </div>
+  </div>
+</header>
+
+<form id="lock" hidden autocomplete="on">
+  <h2>These bookmarks are private</h2>
+  <p class="muted">Enter the password to see them.</p>
+  <input type="text" name="username" value="bookmarks" autocomplete="username" hidden>
+  <input id="pw" type="password" autocomplete="current-password" aria-label="Password" placeholder="Password" required>
+  <label class="rem"><input id="remember" type="checkbox" checked> Remember on this device</label>
+  <button class="btn" type="submit" id="unlockBtn">Unlock</button>
+  <p id="lockMsg" role="alert"></p>
+</form>
+
+<div class="band body" id="app">
+  <div class="wrap layout">
+    <nav id="side" aria-label="Categories"></nav>
+    <main id="main" aria-live="polite"></main>
+  </div>
+</div>
+
+<footer class="band">
+  <div class="wrap foot">
+    <p class="muted" id="foot"></p>
+    <button class="btn ghost" id="lockBtn" type="button" hidden>Lock</button>
+  </div>
+</footer>
+<script src="app.js"></script>
+</body>
+</html>
